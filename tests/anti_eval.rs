@@ -181,8 +181,9 @@ fn on_demand_a_backdoor_is_still_nullified() {
 
 #[test]
 fn on_demand_new_sources_of_the_bots_own_pass() {
-    // a new source every tick, from the bot's own Memory, which its twin keeps in step as it runs every such tick
-    let mut bot = Bot::new(11, "module.exports.loop = function () { Memory.n = (Memory.n || 0) + 1; H.log('n ' + eval('' + Memory.n)); };");
+    // a new source every tick, from the bot's own Memory, which its twin keeps in step as it runs every such tick (code,
+    // as a bare number would pass as data)
+    let mut bot = Bot::new(11, "module.exports.loop = function () { H.log('n ' + eval('Memory.n = ' + ((Memory.n || 0) + 1))); };");
     for n in 1..=4 {
         let (out, ran) = bot.tick_on_demand();
         assert!(ran);
@@ -280,4 +281,25 @@ fn on_demand_the_bots_own_code_runs_no_twin() {
         assert_eq!(logs(&out), ["charging foe", "formation: wedge"]);
         assert!(checks(&out).is_empty());
     }
+}
+
+// ---- values read through eval ----
+
+#[test]
+fn values_read_through_eval_pass_and_code_in_them_does_not() {
+    // `eval('(' + data + ')')` in place of JSON.parse: pure data runs nothing, so it passes from anyone
+    let mut bot = Bot::new(17, r#"
+        module.exports.loop = function () {
+            var v = eval('(' + H.foreign.data + ')');
+            H.log('a + b = ' + (v ? v.a + v.b : v));
+        };"#);
+    bot.foreign = Some(("Ally", 1, "{a: 6, b: 3.554}".into()));
+    let out = bot.tick();
+    assert_eq!(logs(&out), ["a + b = 9.554"]);
+    assert!(checks(&out).is_empty(), "{:?}", out.console_log);
+    bot.foreign = Some(("Evil", 1, "{a: Memory.p = 1, b: 0}".into()));
+    let out = bot.tick();
+    assert_eq!(logs(&out), ["a + b = undefined"]);
+    assert_eq!(checks(&out).len(), 1);
+    assert!(!memory(&out).contains("\"p\""));
 }

@@ -29,8 +29,15 @@ player, and its CPU is not billed. It records the hash of every source it compil
   player may still choose which of the bot's own code runs, which is a decision, as calling a function is, but cannot
   supply it. So a battle routine a bot compiles only while an enemy is near, which its twin, never fighting, never
   compiles, keeps working.
-* **Anything else needs the twin**: text put together at run time (`'return ' + x`). A source the twin never compiled is
-  one the bot would not compile if no other player existed, so:
+* **Pure data passes, from anyone**: text that is nothing but a literal value, such as `({a: 6, b: 3.554})`: numbers,
+  strings, `true`, `false`, `null`, `undefined`, `NaN`, `Infinity`, and arrays and objects of those. It runs nothing when
+  evaluated, as `JSON.parse` runs nothing, so a bot may read values that way (`eval('(' + data + ')')`), whoever sent
+  them. A name, call, operator, function, getter, spread, computed key or template literal anywhere in it makes it code,
+  and so does a `__proto__` key, which in a literal sets the object's prototype where `JSON.parse` keeps an own key.
+  What passes is exactly what `JSON.parse` could read, so it gives a bot nothing it did not have: it could always act on
+  values another player sent, and that, not code, is the protocol between bots.
+* **Anything else needs the twin**: code put together at run time (`'return ' + x`). A source the twin never compiled
+  is one the bot would not compile if no other player existed, so:
   * `eval` runs `void 0` in its place and returns `undefined`;
   * `Function` and its async and generator kinds throw an `EvalError`;
   * a WebAssembly compile throws an `EvalError` (below).
@@ -99,20 +106,22 @@ krebs bench --scenario mods/anti-eval/demo/bypasses/scenario.json --ticks 10 --w
 same kept in Memory, encoded and rebuilt one character at a time, `Function`, WebAssembly, the bot's own template with
 another player's value spliced in, a no-op kept in a global and swapped for the command, the bot's own literals compiled
 only when another player's data says so (and a `Function` with a default parameter, which still needs the twin), the
-JS-side WebAssembly marker against the server's, a bot that cooperates and evals
+JS-side WebAssembly marker against the server's, values read through eval from another player with code hidden in them
+nullified, pure data told from code, a bot that cooperates and evals
 its own code, and flag mode; and with the twin on demand, that a bot evaluating the same code runs its twin once, one
 that never evaluates never runs it, its own new sources pass, and a backdoor, the global no-op too, is still nullified.
 
 ## What a fight does
 
 Actions are never checked: attacking, trading and cooperating flag nothing, however different the private world gets.
-Only code is. Its twin never fights, but that costs a bot nothing it wrote itself. In `demo/combat/`, a bot that attacks
-and is attacked keeps a battle routine it compiles only while an enemy is near (`new Function('target', "return
-'charging ' + target")`, its own literal), `eval('6 * 7')` and an eval of its own creep's name. It loses two: an eval of
-its creep's hits once the enemy has hit it, and of how many creeps it has once one died. Another player decided both
-numbers, and the text was put together from them. That is the rule working, as an attacker could pick the damage it deals
-to spell out a payload, but a bot that builds code from such state loses those evals. Most never do: their evals are
-console helpers, code of their own, lodash templates. Flag mode shows how often it happens on a server.
+Only code is. Its twin never fights, but that costs a bot nothing it wrote itself and no value it reads. In
+`demo/combat/`, a bot that attacks and is attacked keeps a battle routine it compiles only while an enemy is near
+(`new Function('target', "return 'charging ' + target")`, its own literal), `eval('6 * 7')`, an eval of its own creep's
+name, and its creep's hits read as a value (`eval('60')`, pure data). It loses two lines of code put together from
+numbers the enemy decided: `Memory.hits = 60` once hit, and `Memory.count = 1` once a creep died. That is the rule
+working, as an attacker could pick the damage it deals to spell out a payload, but a bot that builds code from such
+state loses those evals. Most never do: their evals are console helpers, code of their own, values, lodash templates.
+Flag mode shows how often it happens on a server.
 
 ## What it costs
 
@@ -152,7 +161,7 @@ The private world's tick is the server's stages (`make::save_run`, `processor::p
 * **The private world starts as the real one** at the player's first run, so whatever was already laundered into the
   player's own state before that comes along. In a match the first run is at the start, before anything happened. A
   server restart forks again from the world as it is then.
-* **False positives.** Besides text built from what other players changed (above), text built from anything the
+* **False positives.** Besides code built from what other players changed (above), code built from anything the
   private world cannot reproduce: mods' processor hooks do not run there, its market is empty, and Memory changed
   outside runs (the Memory editor, the CLI) reaches only the real world. On demand, the private world stands still until
   a new source comes, so the first new source a bot builds from its own state may be one its twin, behind as it is, does

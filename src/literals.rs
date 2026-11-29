@@ -48,6 +48,179 @@ pub fn plain_params(params: &str) -> bool {
     params.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '$' || c == ',' || c.is_whitespace())
 }
 
+/// Nesting past this in a data literal is left to the twin.
+const MAX_DATA_DEPTH: usize = 64;
+
+/// Whether a source is nothing but a literal value: a number (with a sign), a string, `true`, `false`, `null`,
+/// `undefined`, `NaN`, `Infinity`, or an array or object of those, in parentheses or not, with a `;` after or not. Such
+/// text runs nothing when evaluated, as `JSON.parse` runs nothing, so it passes from anyone: a bot may read values that way
+/// (`eval('(' + data + ')')`). Names, calls, operators, functions, getters, spreads, computed keys and template literals
+/// all leave it to the twin.
+pub fn data_only(source: &str) -> bool {
+    let s: Vec<char> = source.chars().collect();
+    let mut p = Data { s: &s, i: 0 };
+    p.space();
+    let mut parens = 0;
+    while p.eat('(') {
+        parens += 1;
+        p.space();
+    }
+    if !p.value(0) {
+        return false;
+    }
+    for _ in 0..parens {
+        p.space();
+        if !p.eat(')') {
+            return false;
+        }
+    }
+    p.space();
+    p.eat(';');
+    p.space();
+    p.i == s.len()
+}
+
+struct Data<'a> {
+    s: &'a [char],
+    i: usize,
+}
+
+impl Data<'_> {
+    fn peek(&self) -> Option<char> {
+        self.s.get(self.i).copied()
+    }
+
+    fn eat(&mut self, c: char) -> bool {
+        let yes = self.peek() == Some(c);
+        self.i += yes as usize;
+        yes
+    }
+
+    fn space(&mut self) {
+        while self.peek().is_some_and(char::is_whitespace) {
+            self.i += 1;
+        }
+    }
+
+    fn word(&mut self) -> String {
+        let start = self.i;
+        while self.peek().is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '$') {
+            self.i += 1;
+        }
+        self.s[start..self.i].iter().collect()
+    }
+
+    fn value(&mut self, depth: usize) -> bool {
+        if depth > MAX_DATA_DEPTH {
+            return false;
+        }
+        self.space();
+        match self.peek() {
+            Some('{') => self.object(depth),
+            Some('[') => self.array(depth),
+            Some('\'' | '"') => self.string(),
+            Some('-' | '+') => {
+                self.i += 1;
+                self.space();
+                self.number()
+            }
+            Some(c) if c.is_ascii_digit() || c == '.' => self.number(),
+            Some(c) if c.is_alphabetic() => matches!(self.word().as_str(), "true" | "false" | "null" | "undefined" | "NaN" | "Infinity"),
+            _ => false,
+        }
+    }
+
+    fn string(&mut self) -> bool {
+        let quote = self.s[self.i];
+        let (text, end) = quoted(self.s, self.i, quote);
+        self.i = end;
+        text.is_some()
+    }
+
+    /// Decimal, hex, octal and binary, with a fraction, an exponent and `_` separators; `Infinity` after a sign.
+    fn number(&mut self) -> bool {
+        if self.peek().is_some_and(char::is_alphabetic) {
+            return self.word() == "Infinity";
+        }
+        let start = self.i;
+        while self.peek().is_some_and(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_') {
+            // an exponent's sign
+            let e = matches!(self.peek(), Some('e' | 'E')) && !self.s[start..self.i].iter().any(|&c| c == 'x' || c == 'X');
+            self.i += 1;
+            if e && matches!(self.peek(), Some('+' | '-')) {
+                self.i += 1;
+            }
+        }
+        let text: String = self.s[start..self.i].iter().filter(|&&c| c != '_').collect();
+        let lower = text.to_ascii_lowercase();
+        let radix = |p: &str, r: u32| lower.strip_prefix(p).is_some_and(|d| !d.is_empty() && u64::from_str_radix(d, r).is_ok());
+        radix("0x", 16) || radix("0o", 8) || radix("0b", 2) || (!text.is_empty() && text.parse::<f64>().is_ok() && !lower.contains("inf") && !lower.contains("nan"))
+    }
+
+    fn array(&mut self, depth: usize) -> bool {
+        self.i += 1;
+        loop {
+            self.space();
+            if self.eat(']') {
+                return true;
+            }
+            if !self.value(depth + 1) {
+                return false;
+            }
+            self.space();
+            if self.eat(']') {
+                return true;
+            }
+            if !self.eat(',') {
+                return false;
+            }
+        }
+    }
+
+    fn object(&mut self, depth: usize) -> bool {
+        self.i += 1;
+        loop {
+            self.space();
+            if self.eat('}') {
+                return true;
+            }
+            // a plain key: a name, a string or a number, never computed, a getter or a spread, and never `__proto__`,
+            // which in a literal sets the object's prototype where JSON.parse keeps an own key: without it, data read
+            // through eval is exactly what JSON.parse could have read
+            let key = match self.peek() {
+                Some(q @ ('\'' | '"')) => {
+                    let (text, end) = quoted(self.s, self.i, q);
+                    self.i = end;
+                    text.is_some_and(|t| t != "__proto__")
+                }
+                Some(c) if c.is_ascii_digit() => self.number(),
+                Some(c) if c.is_alphabetic() || c == '_' || c == '$' => match self.word().as_str() {
+                    "__proto__" => false,
+                    "get" | "set" | "async" => self.peek_space_then(':'),
+                    _ => true,
+                },
+                _ => false,
+            };
+            self.space();
+            if !key || !self.eat(':') || !self.value(depth + 1) {
+                return false;
+            }
+            self.space();
+            if self.eat('}') {
+                return true;
+            }
+            if !self.eat(',') {
+                return false;
+            }
+        }
+    }
+
+    /// Whether the next non-space character is `c` (a key named `get` is still a key: `{get: 1}`).
+    fn peek_space_then(&self, c: char) -> bool {
+        self.s[self.i..].iter().find(|c| !c.is_whitespace()) == Some(&c)
+    }
+}
+
 /// Words after which a `/` starts a regular expression rather than a division.
 const BEFORE_REGEX: &[&str] = &["return", "typeof", "case", "do", "else", "in", "instanceof", "new", "delete", "void", "throw", "yield", "await", "of"];
 
@@ -279,6 +452,42 @@ mod tests {
         assert_eq!(dynamic_function("(async function anonymous(\n) {\n\n})"), Some(("", "")));
         assert!(plain_params("a, b,$c"));
         assert!(!plain_params("a = evil()"));
+    }
+
+    #[test]
+    fn pure_data_is_told_from_code() {
+        for data in [
+            "({a: 6, b: 3.554})",
+            "{a: 6, b: 3.554}",
+            "[1, -2, .5, 1e-3, 0x1F, 1_000, 'x', \"y\", true, false, null, undefined, NaN, -Infinity]",
+            "({\"k\": {\"nested\": [1, {get: 2, set: 3}]}, 3: 'three',});",
+            "  42  ",
+            "'just a string'",
+        ] {
+            assert!(data_only(data), "{data}");
+        }
+        for code in [
+            "({a: f()})",
+            "({a: x})",
+            "({a})",
+            "({get a() { return 1 }})",
+            "({a() {}})",
+            "({[k]: 1})",
+            "({...x})",
+            "({a: `t`})",
+            "({a: 1 + 2})",
+            "[1, 2].map(f)",
+            "Memory.p = 1",
+            "(1)(2)",
+            "({a: 1}).b",
+            "-x",
+            "({__proto__: {a: 1}})",
+            "({\"__proto__\": null})",
+            "({'__\\u0070roto__': 1})",
+        ] {
+            assert!(!data_only(code), "{code}");
+        }
+        assert!(!data_only(&format!("{}1{}", "[".repeat(100), "]".repeat(100))), "too deep");
     }
 
     #[test]

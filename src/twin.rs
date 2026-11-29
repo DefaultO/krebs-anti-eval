@@ -368,7 +368,7 @@ pub fn check<W: WorldAccess + Sync>(rt: &Runtime, world: &W, real: RunInput, twi
 
         let guard: CodegenHook = Box::new(|src| {
             let h = hash(src);
-            if boot.contains(&h) || recent.contains(&h) || own_text(src, h, &own) {
+            if boot.contains(&h) || recent.contains(&h) || own_text(src, h, &own) || crate::literals::data_only(src) {
                 return CodegenVerdict::Allow;
             }
             unknown.borrow_mut().push(h);
