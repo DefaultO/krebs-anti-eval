@@ -72,18 +72,22 @@ krebs bench --scenario mods/anti-eval/demo/bypasses/scenario.json --ticks 10 --w
 
 * `demo/`: commiebot's backdoor, evaluating the command from MarvinTMB's segment straight away and after keeping it in
   Memory.
-* `demo/bypasses/`: MarvinTMB publishes `Memory.p=1`, and six bots try to turn it into code through the world: their
-  creep's `say`, a flag's name, a spawned creep's name, their own creep's moves, MarvinTMB's creep's position, and a
-  digit spelled out a bit at a time in their own VM's restarts (run it for 10 ticks). An honest ally acts on a request in
-  the same segment and evals code of its own. Without the mod every one of the six prints `PWNED`. With it none does,
-  each eval returns `undefined`, and the ally is untouched.
+* `demo/bypasses/`: MarvinTMB publishes `Memory.p=1`, and seven bots try to turn it into code: through the world (their
+  creep's `say`, a flag's name, a spawned creep's name, their own creep's moves, MarvinTMB's creep's position), with a
+  digit spelled out a bit at a time in their own VM's restarts (run it for 10 ticks), and with a no-op kept in a global
+  and evaluated every tick, swapped for the command when it comes. An honest ally acts on a request in the same segment
+  and evals code of its own. Without the mod every one of the seven prints `PWNED`. With it none does, each eval of the
+  command returns `undefined`, and the ally is untouched.
+
+  The check is on the code compiled, not on where `eval` is called or which variable it reads: the no-op passes, as the
+  twin evaluates it too, and the command does not, as the twin's global never held it.
 * `demo/combat/`: two players fight, for what anti-eval makes of a fight (below).
 
 `cargo test -p mod-anti-eval` runs bots on the runtime's fixture bundle: a command from another player's segment, the
 same kept in Memory, encoded and rebuilt one character at a time, `Function`, WebAssembly, the bot's own template with
-another player's value spliced in, a bot that cooperates and evals its own code, and flag mode; and with the twin on
-demand, that a bot evaluating the same code runs its twin once, one that never evaluates never runs it, its own new
-sources pass, and a backdoor is still nullified.
+another player's value spliced in, a no-op kept in a global and swapped for the command, a bot that cooperates and evals
+its own code, and flag mode; and with the twin on demand, that a bot evaluating the same code runs its twin once, one
+that never evaluates never runs it, its own new sources pass, and a backdoor, the global no-op too, is still nullified.
 
 ## What a fight does
 

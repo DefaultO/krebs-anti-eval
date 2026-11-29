@@ -198,3 +198,42 @@ fn on_demand_a_bot_that_never_evals_never_runs_its_twin() {
         assert!(!ran);
     }
 }
+
+// ---- a no-op kept in a global, evaluated every tick, swapped for the command when it comes ----
+
+const GLOBAL_NOOP: &str = r#"
+    global.code = global.code || "'idle'";
+    module.exports.loop = function () {
+        if (H.foreign && H.foreign.data) global.code = H.foreign.data;
+        H.log('result ' + eval(global.code));
+    };"#;
+
+#[test]
+fn a_noop_in_a_global_does_not_carry_a_command() {
+    // the check is on the code compiled, not on where eval is called or which variable it reads
+    let mut bot = Bot::new(13, GLOBAL_NOOP);
+    assert_eq!(logs(&bot.tick()), ["result idle"]);
+    bot.foreign = Some(("Evil", 1, "Memory.pwned = 1, 'obeyed'".into()));
+    let out = bot.tick();
+    assert_eq!(logs(&out), ["result undefined"]);
+    assert_eq!(checks(&out).len(), 1);
+    bot.foreign = None;
+    let out = bot.tick();
+    assert_eq!(logs(&out), ["result undefined"], "the real VM's global still holds the command");
+    assert!(!memory(&out).contains("pwned"));
+}
+
+#[test]
+fn on_demand_a_noop_in_a_global_does_not_carry_a_command() {
+    let mut bot = Bot::new(14, GLOBAL_NOOP);
+    let (out, _) = bot.tick_on_demand();
+    assert_eq!(logs(&out), ["result idle"]);
+    let (out, ran) = bot.tick_on_demand();
+    assert!(!ran, "the no-op is known: no twin");
+    assert_eq!(logs(&out), ["result idle"]);
+    bot.foreign = Some(("Evil", 1, "Memory.pwned = 1, 'obeyed'".into()));
+    let (out, ran) = bot.tick_on_demand();
+    assert!(ran, "the command is new: the twin runs, with the no-op still in its global");
+    assert_eq!(logs(&out), ["result undefined"]);
+    assert!(!memory(&out).contains("pwned"));
+}
