@@ -1,0 +1,12 @@
+[package]
+name = "mod-anti-eval"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+description = "Twin check (proof of concept): nullifies eval and WebAssembly code that another player's data decided"
+
+[dependencies]
+backend = { path = "../../crates/backend" }
+engine = { path = "../../crates/engine" }
+runtime = { path = "../../crates/runtime" }
+util = { path = "../../crates/util" }
