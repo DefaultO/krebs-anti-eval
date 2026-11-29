@@ -61,6 +61,15 @@ struct Sources {
     recent: Arc<HashSet<u64>>,
     /// The code the twin last ran: other code boots a new VM.
     code: Option<u64>,
+    /// The bot's own code text (literals.rs), which passes without the twin, and the code version it is of.
+    own: Arc<HashSet<u64>>,
+    own_of: Option<u64>,
+}
+
+/// Whether a source is the bot's own code text: one of its string literals or uploaded WebAssembly modules, or a
+/// `Function` whose body is such a literal and whose parameters are plain names.
+fn own_text(source: &str, h: u64, own: &HashSet<u64>) -> bool {
+    own.contains(&h) || crate::literals::dynamic_function(source).is_some_and(|(params, body)| crate::literals::plain_params(params) && own.contains(&hash(body)))
 }
 
 /// By player. One server process runs one world.
@@ -320,6 +329,10 @@ pub fn check<W: WorldAccess + Sync>(rt: &Runtime, world: &W, real: RunInput, twi
     let user = real.user;
     let runner = rt.runner(world);
     let mut sources = ALLOWED.lock().unwrap_or_else(|e| e.into_inner()).remove(&user).unwrap_or_default();
+    if sources.own_of != Some(real.code.version) {
+        sources.own = Arc::new(crate::literals::of(&real.code, hash));
+        sources.own_of = Some(real.code.version);
+    }
     let nullify = mode() == Mode::Nullify;
     let foreign = real.foreign_segment.as_ref().map(|(u, id, _)| (u.to_string(), *id));
     let (blocked, unknown, fresh) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()), Cell::new(false));
@@ -351,11 +364,11 @@ pub fn check<W: WorldAccess + Sync>(rt: &Runtime, world: &W, real: RunInput, twi
         };
         let mut this_tick = Some(this_tick);
         let mut known: Option<HashSet<u64>> = None;
-        let (boot, recent) = (sources.boot.clone(), sources.recent.clone());
+        let (boot, recent, own) = (sources.boot.clone(), sources.recent.clone(), sources.own.clone());
 
         let guard: CodegenHook = Box::new(|src| {
             let h = hash(src);
-            if boot.contains(&h) || recent.contains(&h) {
+            if boot.contains(&h) || recent.contains(&h) || own_text(src, h, &own) {
                 return CodegenVerdict::Allow;
             }
             unknown.borrow_mut().push(h);

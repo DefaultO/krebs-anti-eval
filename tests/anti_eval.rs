@@ -148,7 +148,8 @@ fn random_numbers_match_in_both_runs() {
 
 #[test]
 fn on_demand_a_bot_that_evals_the_same_code_runs_its_twin_once() {
-    let mut bot = Bot::new(9, "module.exports.loop = function () { H.log('own ' + eval('1 + 2')); };");
+    // built at run time, so not one of the bot's own literals, which would pass without any twin
+    let mut bot = Bot::new(9, "module.exports.loop = function () { H.log('own ' + eval('1 + ' + 2)); };");
     let (out, ran) = bot.tick_on_demand();
     assert!(ran, "the first source is new, so the twin ran");
     assert_eq!(logs(&out), ["own 3"]);
@@ -236,4 +237,47 @@ fn on_demand_a_noop_in_a_global_does_not_carry_a_command() {
     assert!(ran, "the command is new: the twin runs, with the no-op still in its global");
     assert_eq!(logs(&out), ["result undefined"]);
     assert!(!memory(&out).contains("pwned"));
+}
+
+// ---- code of the bot's own, compiled only when another player's data says so (a fight, a request) ----
+
+const OWN_ROUTINES: &str = r#"
+    module.exports.loop = function () {
+        if (!(H.foreign && H.foreign.data)) return H.log('quiet');
+        H.log(new Function('target', "return 'charging ' + target")('foe'));
+        H.log(eval("'formation: wedge'"));
+        try {
+            H.log(new Function("a = 'x'", 'return a')());
+        } catch (e) {
+            H.log('default parameter: ' + e.name);
+        }
+    };"#;
+
+#[test]
+fn the_bots_own_code_passes_where_its_twin_never_goes() {
+    // The twin never sees the other player's data, so it never compiles these. They are the bot's own literals, so they
+    // pass anyway. A parameter with a default value could carry code, so that one still needs the twin.
+    let mut bot = Bot::new(15, OWN_ROUTINES);
+    assert_eq!(logs(&bot.tick()), ["quiet"]);
+    bot.foreign = Some(("Enemy", 1, "near".into()));
+    let out = bot.tick();
+    assert_eq!(logs(&out), ["charging foe", "formation: wedge", "default parameter: EvalError"]);
+    assert_eq!(checks(&out).len(), 1, "{:?}", out.console_log);
+}
+
+#[test]
+fn on_demand_the_bots_own_code_runs_no_twin() {
+    let mut bot = Bot::new(16, r#"
+        module.exports.loop = function () {
+            if (!(H.foreign && H.foreign.data)) return;
+            H.log(new Function('target', "return 'charging ' + target")('foe'));
+            H.log(eval("'formation: wedge'"));
+        };"#);
+    bot.foreign = Some(("Enemy", 1, "near".into()));
+    for _ in 0..3 {
+        let (out, ran) = bot.tick_on_demand();
+        assert!(!ran, "the bot's own literals: no twin");
+        assert_eq!(logs(&out), ["charging foe", "formation: wedge"]);
+        assert!(checks(&out).is_empty());
+    }
 }

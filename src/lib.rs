@@ -9,6 +9,7 @@
 //!
 //! `KREBS_ANTI_EVAL=flag` in the server's environment reports without nullifying.
 
+mod literals;
 mod solo;
 mod twin;
 
